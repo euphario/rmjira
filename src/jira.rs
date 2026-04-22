@@ -124,6 +124,11 @@ impl JiraClient {
         .await
     }
 
+    /// Get a saved filter by ID. Returns the filter object including its JQL.
+    pub async fn get_filter(&self, filter_id: u32) -> Result<Value, JiraError> {
+        self.get(&format!("/rest/api/2/filter/{filter_id}")).await
+    }
+
     /// Get a single issue by key.
     pub async fn get_issue(&self, key: &str) -> Result<Value, JiraError> {
         self.get(&format!("/rest/api/2/issue/{key}")).await

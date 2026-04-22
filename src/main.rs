@@ -41,7 +41,8 @@ struct Cli {
     #[arg(long, default_value = "~/.cache/rmjira")]
     cache_dir: String,
 
-    /// Default Jira project key. If set, JQL queries without a project filter will be scoped to this project.
+    /// Jira project key(s). Comma-separated for multiple (e.g. "COREBIP,TMUIM,COREWAF").
+    /// Used for sync scope and default JQL project filter.
     #[arg(long, env = "JIRA_PROJECT")]
     project: Option<String>,
 
@@ -131,31 +132,40 @@ async fn main() -> anyhow::Result<()> {
 
     // Handle sync subcommands — no MCP server needed
     if let Some(Command::Sync { action }) = cli.command {
-        let project = cli
+        let project_str = cli
             .project
             .or_else(|| std::env::var("JIRA_PROJECT").ok())
             .ok_or_else(|| anyhow::anyhow!("JIRA_PROJECT not set"))?;
+        let projects: Vec<&str> = project_str.split(',').map(|s| s.trim()).collect();
 
         let ds = DataStore::open(&ds_path)?;
 
         match action {
             SyncAction::Full => {
                 let client = JiraClient::new(&url, &pat)?;
-                eprintln!("Starting full sync for {project}...");
-                let stats = ds.sync_full(&client, &project).await?;
-                eprintln!(
-                    "Done: {} fetched, {} new, {} updated",
-                    stats.fetched, stats.new, stats.updated
-                );
+                let mut total = crate::datastore::SyncStats { fetched: 0, new: 0, updated: 0 };
+                for project in &projects {
+                    eprintln!("Full sync for {project}...");
+                    let stats = ds.sync_full(&client, project).await?;
+                    eprintln!("  {} fetched, {} new, {} updated", stats.fetched, stats.new, stats.updated);
+                    total.fetched += stats.fetched;
+                    total.new += stats.new;
+                    total.updated += stats.updated;
+                }
+                eprintln!("Total: {} fetched, {} new, {} updated", total.fetched, total.new, total.updated);
             }
             SyncAction::Incremental => {
                 let client = JiraClient::new(&url, &pat)?;
-                eprintln!("Starting incremental sync for {project}...");
-                let stats = ds.sync_incremental(&client, &project).await?;
-                eprintln!(
-                    "Done: {} fetched, {} new, {} updated",
-                    stats.fetched, stats.new, stats.updated
-                );
+                let mut total = crate::datastore::SyncStats { fetched: 0, new: 0, updated: 0 };
+                for project in &projects {
+                    eprintln!("Incremental sync for {project}...");
+                    let stats = ds.sync_incremental(&client, project).await?;
+                    eprintln!("  {} fetched, {} new, {} updated", stats.fetched, stats.new, stats.updated);
+                    total.fetched += stats.fetched;
+                    total.new += stats.new;
+                    total.updated += stats.updated;
+                }
+                eprintln!("Total: {} fetched, {} new, {} updated", total.fetched, total.new, total.updated);
             }
             SyncAction::Prune { days } => {
                 let count = ds.prune(days)?;

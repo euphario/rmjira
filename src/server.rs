@@ -128,6 +128,31 @@ pub struct IssueHistoryRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchByFilterRequest {
+    /// Jira saved filter ID (numeric). The filter's JQL will be fetched and executed.
+    #[serde(deserialize_with = "deserialize_u32_lenient")]
+    pub filter_id: Option<u32>,
+    /// Starting index for pagination (default: 0).
+    #[serde(default, deserialize_with = "deserialize_u32_lenient")]
+    pub start_at: Option<u32>,
+    /// Maximum results to return (default: 20, max: 50).
+    #[serde(default, deserialize_with = "deserialize_u32_lenient")]
+    pub max_results: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchLiveRequest {
+    /// JQL query string. Hits the Jira API directly, bypassing cache and local datastore.
+    pub jql: String,
+    /// Starting index for pagination (default: 0).
+    #[serde(default, deserialize_with = "deserialize_u32_lenient")]
+    pub start_at: Option<u32>,
+    /// Maximum results to return (default: 20, max: 50).
+    #[serde(default, deserialize_with = "deserialize_u32_lenient")]
+    pub max_results: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RawQueryRequest {
     /// SQL SELECT query against the datastore. Tables: 'issues', 'issue_history'. Use json_extract(data, '$.key') or json_extract(data, '$.fields.summary') etc.
     pub sql: String,
@@ -155,12 +180,18 @@ impl RmjiraServer {
         }
     }
 
-    /// Prepend `project = X AND` to JQL if a default project is set
+    /// Prepend project filter to JQL if default project(s) set
     /// and the query doesn't already mention "project".
     fn scoped_jql(&self, jql: &str) -> String {
         if let Some(ref proj) = self.default_project {
             if !jql.to_lowercase().contains("project") {
-                return format!("project = {} AND {}", proj, jql);
+                let projects: Vec<&str> = proj.split(',').map(|s| s.trim()).collect();
+                if projects.len() == 1 {
+                    return format!("project = {} AND {}", projects[0], jql);
+                } else {
+                    let list = projects.join(", ");
+                    return format!("project IN ({}) AND {}", list, jql);
+                }
             }
         }
         jql.to_string()
@@ -232,6 +263,48 @@ impl RmjiraServer {
         let data = self.jira.get_project(&req.key).await.map_err(jira_err)?;
         Ok(CallToolResult::success(vec![Content::text(
             format::format_project(&data),
+        )]))
+    }
+
+    #[tool(description = "Search Jira issues using a saved filter ID. Fetches the filter's JQL from Jira, then executes the search.")]
+    async fn search_by_filter(
+        &self,
+        Parameters(req): Parameters<SearchByFilterRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let filter_id = req.filter_id.ok_or_else(|| McpError {
+            code: ErrorCode(-32602),
+            message: "filter_id is required".into(),
+            data: None,
+        })?;
+        let filter = self.jira.get_filter(filter_id).await.map_err(jira_err)?;
+        let jql = filter["jql"].as_str().ok_or_else(|| McpError {
+            code: ErrorCode(-32002),
+            message: format!("Filter {filter_id} has no JQL field").into(),
+            data: None,
+        })?;
+        let start = req.start_at.unwrap_or(0);
+        let max = req.max_results.unwrap_or(20).min(50);
+        let fields = "summary,status,priority,assignee,reporter,issuetype,labels,components,fixVersions,created,updated";
+        let data = self.jira.search_with_fields(jql, start, max, fields).await.map_err(jira_err)?;
+        let filter_name = filter["name"].as_str().unwrap_or("unknown");
+        let header = format!("Filter: {} ({})\nJQL: {}\n\n", filter_name, filter_id, jql);
+        Ok(CallToolResult::success(vec![Content::text(
+            format!("{}{}", header, format::format_search_results(&data)),
+        )]))
+    }
+
+    #[tool(description = "Search Jira issues using JQL, bypassing the local cache entirely. Always hits the Jira API for fresh results.")]
+    async fn search_issues_live(
+        &self,
+        Parameters(req): Parameters<SearchLiveRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let start = req.start_at.unwrap_or(0);
+        let max = req.max_results.unwrap_or(20).min(50);
+        let jql = self.scoped_jql(&req.jql);
+        let fields = "summary,status,priority,assignee,reporter,issuetype,labels,components,fixVersions,created,updated";
+        let data = self.jira.search_live(&jql, start, max, fields).await.map_err(jira_err)?;
+        Ok(CallToolResult::success(vec![Content::text(
+            format::format_search_results(&data),
         )]))
     }
 

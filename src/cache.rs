@@ -309,6 +309,35 @@ impl CachedJira {
         Ok(result)
     }
 
+    /// Get a saved filter by ID (cached briefly).
+    pub async fn get_filter(&self, filter_id: u32) -> Result<Value, JiraError> {
+        let cache_key = format!("filter:{filter_id}");
+        {
+            let cache = self.lock_cache();
+            if let Some(cached) = cache.get(&cache_key)? {
+                return Ok(cached);
+            }
+        }
+        let result = self.client.get_filter(filter_id).await?;
+        {
+            let cache = self.lock_cache();
+            // Short TTL for filters — they can be edited
+            cache.put(&cache_key, "filter", &result, 300)?; // 5 minutes
+        }
+        Ok(result)
+    }
+
+    /// Search issues bypassing the cache entirely. Hits the Jira API directly.
+    pub async fn search_live(
+        &self,
+        jql: &str,
+        start_at: u32,
+        max_results: u32,
+        fields: &str,
+    ) -> Result<Value, JiraError> {
+        self.client.search_with_fields(jql, start_at, max_results, fields).await
+    }
+
     /// Get cache statistics.
     pub fn cache_stats(&self) -> Result<CacheStats, JiraError> {
         self.lock_cache().stats(&self.db_path)

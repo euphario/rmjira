@@ -90,9 +90,22 @@ impl DataStore {
 
         let conn = Connection::open(path)?;
 
+        // Migration: add project column if missing
+        let has_project = conn
+            .prepare("SELECT project FROM issues LIMIT 0")
+            .is_ok();
+        if !has_project {
+            let _ = conn.execute_batch(
+                "ALTER TABLE issues ADD COLUMN project TEXT NOT NULL DEFAULT '';
+                 UPDATE issues SET project = substr(key, 1, instr(key, '-') - 1) WHERE project = '';
+                 CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project);"
+            );
+        }
+
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS issues (
                 key          TEXT PRIMARY KEY,
+                project      TEXT NOT NULL DEFAULT '',
                 data         TEXT NOT NULL,
                 first_seen   TEXT NOT NULL,
                 last_updated TEXT NOT NULL
@@ -543,6 +556,7 @@ impl DataStore {
 
     /// Upsert an issue. Returns true if the issue already existed.
     fn upsert_issue(&self, key: &str, json: &str, date: &str) -> Result<bool, JiraError> {
+        let project = key.split('-').next().unwrap_or("");
         let exists: bool = self.conn.query_row(
             "SELECT COUNT(*) > 0 FROM issues WHERE key = ?1",
             [key],
@@ -551,13 +565,13 @@ impl DataStore {
 
         if exists {
             self.conn.execute(
-                "UPDATE issues SET data = ?1, last_updated = ?2 WHERE key = ?3",
-                rusqlite::params![json, date, key],
+                "UPDATE issues SET data = ?1, last_updated = ?2, project = ?3 WHERE key = ?4",
+                rusqlite::params![json, date, project, key],
             )?;
         } else {
             self.conn.execute(
-                "INSERT INTO issues (key, data, first_seen, last_updated) VALUES (?1, ?2, ?3, ?3)",
-                rusqlite::params![key, json, date],
+                "INSERT INTO issues (key, project, data, first_seen, last_updated) VALUES (?1, ?2, ?3, ?4, ?4)",
+                rusqlite::params![key, project, json, date],
             )?;
         }
 
